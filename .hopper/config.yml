@@ -1,0 +1,46 @@
+version: 2
+app:
+  name: cr-cli
+  bootstrap: true
+  environments:
+    production:
+      trackedBranch: main
+services: []
+workflow:
+  type: Hopper::Workflow::Flows::Basic
+  name: roo-generate-workflow
+  shardsToDeploy:
+    - global
+  actions:
+    - type: Hopper::Workflow::Terraform::Run
+      name: terraform_run
+      runOrder: 1
+    - type: Hopper::Workflow::Deployment::Services
+      name: roo-generate deploy-step-2
+      runOrder: 2
+    - type: Hopper::Utils::SlackNotification
+      name: roo-generate-deploying-slack-notification
+      runOrder: 2
+      channel: no-notifications
+      text: |-
+        :hourglass_flowing_sand: <{{ .hopper_release_link }}|Deploying> *{{ .app_name }}* to *{{ .hopper_environment }}* {{ .shard }} shard
+
+        Triggered by {{ .release_creator }}
+    - type: Hopper::Utils::SlackNotification
+      name: roo-generate-deployed-slack-notification
+      runOrder: 3
+      channel: no-notifications
+      text: ✅ *{{ .app_name }}* successfully <{{ .hopper_release_link }}|deployed> to *{{ .hopper_environment }}* {{ .shard }} shard
+  onFailure:
+    - type: Hopper::Utils::SlackNotification
+      name: roo-generate-failure-slack-notification
+      channel: no-notifications
+      text: |-
+        :x: *{{ .app_name }}* failed to <{{ .hopper_release_link }}|deploy> to *{{ .hopper_environment }}* {{ .failed_shard_name }} shard
+
+        {{ .error_message }}
+  onRollback:
+    - type: Hopper::Utils::SlackNotification
+      name: roo-generate-rollback-slack-notification
+      channel: no-notifications
+      text: ':hourglass_flowing_sand: *{{ .app_name }}* <{{ .hopper_release_link }}|rolling> back in *{{ .hopper_environment }}*'

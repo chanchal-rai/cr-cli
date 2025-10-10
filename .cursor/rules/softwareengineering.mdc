@@ -1,0 +1,37 @@
+---
+description: General software engineering rules to apply to all code
+globs:
+alwaysApply: true
+---
+- Use Test Driven Development (TDD) and write tests for all business logic
+- Write self-documenting code with meaningful names
+- Never silently ignore errors
+- Validate all user inputs
+- Optimize only after measuring performance bottlenecks
+- Follow SOLID principles
+- Document why, not just what
+- Maintain consistent patterns and conventions
+- Properly manage resources (initialization and cleanup)
+- Avoid duplication (DRY principle)
+- Keep functions small and focused
+- Fail fast and visibly
+- Separate concerns
+- Prefer composition over inheritance
+
+# Code Tools
+- When using code tools use the `-h` flag to determine how to use them
+- Use `roo generate project` to create a new project repository
+- Use `roo generate service` to create a new service
+- Use `roo generate lambda` to create a new Lambda
+- Use `roo golang` to upgrade dependencies
+- Use `roo stage` to merge the current feature branch to the staging or sandbox branches for deployment to a managed test environment
+- Ensure that generated code does not downgrade any dependencies
+
+# Security Best Practices
+- Validate all user inputs
+- Use prepared statements for database queries
+- Sanitize data before database operations
+- Use regex escaping for user-provided search terms
+- Use Deliveroo's `auth-go` library for authentication
+- Implement proper authorization checks
+- Never trust client-side data

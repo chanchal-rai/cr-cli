@@ -1,0 +1,61 @@
+version: "2"
+run:
+  issues-exit-code: 1
+  # include test files or not, default is true
+  tests: true
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  fix: false
+linters:
+  default: all
+  disable:
+    - cyclop
+    - depguard
+    - dupword
+    - err113
+    - exhaustruct
+    - funcorder
+    - gochecknoglobals
+    - gocognit
+    - godot
+    - godox
+    - gosmopolitan
+    - govet # This is run as part of go test.
+    - ireturn
+    - lll
+    - maintidx
+    - nestif
+    - nilnil
+    - nlreturn
+    - noinlineerr
+    - nonamedreturns
+    - paralleltest
+    - perfsprint
+    - testpackage
+    - varnamelen
+    - wsl
+  exclusions:
+    rules:
+      # Exclude some linters from running on tests files.
+      - path: _test\.go
+        linters:
+          - funlen
+          - dupl
+          - mnd
+  settings:
+    cyclop:
+      max-complexity: 20
+    tagalign:
+      sort: false
+    tagliatelle:
+      case:
+        rules:
+          yaml: snake
+        use-field-name: true
+formatters:
+  enable:
+    - goimports
+    - gofumpt
+output:
+  path-mode: "abs"

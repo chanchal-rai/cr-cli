@@ -1,0 +1,8 @@
+# Yaml in this file that is added to the add, remove or replace sections will
+# be merged into the accompanying yaml config when running "make generate-config".
+# This allows any changes blown away by roo generate config to be preserved.
+# If these changes aren't unique to this project then consider if they could be made as an addition to roo generate config too.
+# Any undefined anchors/aliases will need placeholder definitions here.
+remove:
+add:
+replace:
