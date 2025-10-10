@@ -1,0 +1,57 @@
+name: Regenerate Config
+on:
+  schedule:
+    - cron: "0 0 1 * *" # Run at midnight on the first of every month
+  workflow_dispatch:
+
+jobs:
+  regenerate-config:
+    outputs:
+      has_changes: ${{ steps.check-for-changes.outputs.has_changes }}
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.ROOCI_WORKFLOW }}
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.24'
+
+      - name: Generate Config
+        run: |
+          git config --global url."https://user:${GITHUB_TOKEN}@github.com".insteadOf "https://github.com"
+          make generate-config
+        env:
+          GITHUB_TOKEN: ${{ secrets.ROOCI_READONLY_GITHUB_TOKEN }}
+
+      - name: Check For Changes
+        id: check-for-changes
+        run: |
+          git add .
+          FILES=$(git diff HEAD --diff-filter=ACDMR --name-only -- ':(exclude).roo/generate_config.yml')
+          if [[ -z $FILES ]]; then
+            echo "No changes found after running make generate-config"
+            exit 0
+          fi
+          echo "Changes found after running make generate-config"
+          echo "has_changes=true" >> $GITHUB_OUTPUT
+
+      - name: Create Pull Request
+        if: steps.check-for-changes.outputs.has_changes == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch-token: ${{ secrets.ROOCI_WORKFLOW }} # This PAT has workflow write permissions.
+          title: "build: update generate config"
+          branch: "regenerate-config"
+          base: "main"
+          commit-message: "build: update generate config"
+          body: |
+            These changes update project config using the latest version of generate-config from [roo-cli](https://github.com/deliveroo/roo-cli).
+
+            Check the changes carefully! If you find anything undesirable then either update the accompanying override yml files (if available) or let us know in [#golang](https://deliveroo.slack.com/archives/C8NSBPPS4). We can either extend generate-config or provide advice on how to bring your project in-line with the standardised config. You can also remove any unwanted changes from the PR. Although, be aware that these changes will be reapplied when the config is next generated.
+          labels: "generate-config"

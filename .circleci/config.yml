@@ -1,0 +1,140 @@
+# This file is generated via `roo generate config`, any changes made outside of
+# https://github.com/deliveroo/roo-cli/blob/master/pkg/tools/generate/config/circleci/templates/config_go.yml
+# will be overridden if configuration is regenerated unless added to the `config.overrides.yml` file.
+# Documentation: https://deliveroo.atlassian.net/wiki/spaces/EN/pages/4129456489/roo-cli+roo+generate+config
+version: 2.1
+commands:
+  configure_github_access:
+    steps:
+      - run:
+          name: Configure github access
+          command: git config --global url."https://${GITHUB_USERNAME}:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+  restore_build_cache:
+    steps:
+      - restore_cache:
+          keys:
+            - v1.25.2-go-build-cache-{{ .Environment.CIRCLE_JOB }}-{{ .Environment.CIRCLE_BRANCH }}-{{ .Environment.CIRCLE_SHA1 }}
+            - v1.25.2-go-build-cache-{{ .Environment.CIRCLE_JOB }}-{{ .Environment.CIRCLE_BRANCH }}
+            - v1.25.2-go-build-cache-{{ .Environment.CIRCLE_JOB }}-main
+            - v1.25.2-go-build-cache-{{ .Environment.CIRCLE_JOB }}-
+  save_build_cache:
+    steps:
+      - save_cache:
+          key: v1.25.2-go-build-cache-{{ .Environment.CIRCLE_JOB }}-{{ .Environment.CIRCLE_BRANCH }}-{{ .Environment.CIRCLE_SHA1 }}
+          paths:
+            - /mnt/ramdisk/.cache/go-build
+          when: always
+  send_coverage_to_datadog:
+    steps:
+      - run:
+          name: Send unit test coverage to datadog
+          command: |
+            pipx install datadog
+            echo publishing coverage $(cat /tmp/workspace/test_coverage_stats)
+            dog metric post deliveroo.test_coverage.percent $(cat /tmp/workspace/test_coverage_stats) \
+                  --tags "branch:${TARGET},repo:${CIRCLE_PROJECT_REPONAME},language:go,type:unit" || true
+global_context: &global_context
+  context:
+    - org-global
+    - org-datadog-credentials
+    - GITHUB_CREDS
+global_dockerhub_auth: &global_dockerhub_auth
+  auth:
+    username: $GLOBAL_DOCKERHUB_USERNAME
+    password: $GLOBAL_DOCKERHUB_PASSWORD
+executors:
+  golang-container:
+    docker:
+      - image: cimg/go:1.25.2
+        <<: *global_dockerhub_auth
+    environment:
+      GOCACHE: "/mnt/ramdisk/.cache/go-build/go"
+      GOLANGCI_LINT_CACHE: "/mnt/ramdisk/.cache/go-build/lint"
+  roo-container:
+    docker:
+      - image: deliveroo/circleci:4.13.0
+        <<: *global_dockerhub_auth
+  test-container:
+    docker:
+      - image: cimg/go:1.25.2
+        <<: *global_dockerhub_auth
+    environment:
+      GOCACHE: /mnt/ramdisk/.cache/go-build
+lint_steps: &lint_steps
+  steps:
+    - checkout
+    - restore_build_cache
+    - configure_github_access
+    - run:
+        name: Run linter
+        command: |
+          make lint-ci
+          FILES=$(git diff --diff-filter=ACDMR --name-only)
+          if [[ ! -z $FILES ]]; then
+            echo "Changes found after running lint: ${FILES}"
+            echo "Re-run 'make fmt' and commit the changes."
+            exit 1
+          fi
+    - store_artifacts:
+        path: /tmp/test-results
+        destination: raw-lint-output
+    - store_test_results:
+        path: /tmp/test-results
+    - save_build_cache
+lint_generate: &lint_generate_steps
+  steps:
+    - checkout
+    - restore_build_cache
+    - configure_github_access
+    - run:
+        name: Ensure go code is generated consistently
+        command: |
+          make generate
+          FILES=$(git status --short)
+          if [[ ! -z $FILES ]]; then
+            echo "Changes found after regenerating files: ${FILES}"
+            echo "Re-run make generate and commit the changes."
+            exit 1
+          fi
+    - save_build_cache
+test_steps: &test_steps
+  steps:
+    - checkout
+    - restore_build_cache
+    - configure_github_access
+    - run:
+        name: Run tests
+        command: make test-ci
+    - store_artifacts:
+        path: /tmp/test-results
+        destination: raw-test-output
+    - store_test_results:
+        path: /tmp/test-results
+    - persist_to_workspace:
+        root: /tmp/test-results
+        paths:
+          - test_coverage_stats
+    - save_build_cache
+jobs:
+  lint:
+    executor: golang-container
+    resource_class: large
+    <<: *lint_steps
+  lint_generate:
+    executor: golang-container
+    resource_class: medium
+    <<: *lint_generate_steps
+  test:
+    executor: test-container
+    resource_class: medium
+    <<: *test_steps
+workflows:
+  version: 2
+  build_and_push:
+    jobs:
+      - lint:
+          <<: *global_context
+      - lint_generate:
+          <<: *global_context
+      - test:
+          <<: *global_context
