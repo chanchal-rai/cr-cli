@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,7 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/fatih/color"
+	"github.com/olekukonko/tablewriter"
+	"github.com/spf13/cobra"
 )
 
 type RepoStatus struct {
@@ -65,24 +69,88 @@ type GitHubRepo struct {
 	HTMLURL       string `json:"html_url"`
 }
 
-var debugMode bool
+var (
+	debugMode bool
+	version   = "2.0.0"
+
+	green   = color.New(color.FgGreen).SprintFunc()
+	red     = color.New(color.FgRed).SprintFunc()
+	yellow  = color.New(color.FgYellow).SprintFunc()
+	blue    = color.New(color.FgBlue).SprintFunc()
+	cyan    = color.New(color.FgCyan).SprintFunc()
+	magenta = color.New(color.FgMagenta).SprintFunc()
+	bold    = color.New(color.Bold).SprintFunc()
+
+	greenBold  = color.New(color.FgGreen, color.Bold).SprintFunc()
+	redBold    = color.New(color.FgRed, color.Bold).SprintFunc()
+	yellowBold = color.New(color.FgYellow, color.Bold).SprintFunc()
+	blueBold   = color.New(color.FgBlue, color.Bold).SprintFunc()
+)
+
+var rootCmd = &cobra.Command{
+	Use:     "cr-cli",
+	Version: version,
+	Short:   "A beautiful CLI tool for managing multiple Git repositories",
+	Long: cyan(`cr-cli helps you manage multiple Git repositories efficiently.
+
+✨ Features:
+  • Colorful, attractive output
+  • Scan git status across repositories
+  • Fetch PR information from GitHub
+  • Beautiful table formatting
+  • Debug mode for troubleshooting`),
+}
 
 func main() {
-	if len(os.Args) < 2 {
-		printUsage()
+	if err := rootCmd.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, red(err))
 		os.Exit(1)
 	}
+}
 
-	switch os.Args[1] {
-	case "git":
-		handleGitCommand()
-	case "pr":
-		handlePRCommand()
-	default:
-		fmt.Printf("Unknown command: %s\n\n", os.Args[1])
-		printUsage()
-		os.Exit(1)
-	}
+func init() {
+	rootCmd.PersistentFlags().BoolVarP(&debugMode, "debug", "d", false, "Enable debug output")
+	rootCmd.AddCommand(gitCmd)
+	rootCmd.AddCommand(prCmd)
+}
+
+var gitCmd = &cobra.Command{
+	Use:   "git",
+	Short: "Git-related operations",
+	Long:  cyan("Perform git operations across multiple repositories."),
+}
+
+var gitStatusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Check git status of all repositories",
+	Long: cyan(`Scans for Git repositories in the current directory and shows their status.
+
+This includes branch information, modified files, staged files, and untracked files.`),
+	Run: func(cmd *cobra.Command, args []string) {
+		runGitStatusCommand()
+	},
+}
+
+var prCmd = &cobra.Command{
+	Use:   "pr",
+	Short: "Pull request operations",
+	Long:  cyan("Fetch and display pull request information from GitHub."),
+}
+
+var prStatusCmd = &cobra.Command{
+	Use:   "status",
+	Short: "Check PR status of all repositories",
+	Long: cyan(`Scans for Git repositories and fetches their pull request status from GitHub.
+
+Shows open PRs, reviews, and status for the current branch.`),
+	Run: func(cmd *cobra.Command, args []string) {
+		runPRStatusCommand()
+	},
+}
+
+func init() {
+	gitCmd.AddCommand(gitStatusCmd)
+	prCmd.AddCommand(prStatusCmd)
 }
 
 func debugLog(format string, args ...interface{}) {
@@ -206,9 +274,10 @@ func parseGitStatus(repoPath, output string) RepoStatus {
 }
 
 func displaySummary(statuses []RepoStatus) {
-	fmt.Println(strings.Repeat("=", 80))
-	fmt.Println("📊 SUMMARY")
-	fmt.Println(strings.Repeat("=", 80))
+	fmt.Println()
+	fmt.Println(blueBold("═══════════════════════════════════════════════════════════════════════════════"))
+	fmt.Println(blueBold("                                   📊 SUMMARY                                   "))
+	fmt.Println(blueBold("═══════════════════════════════════════════════════════════════════════════════"))
 	fmt.Println()
 
 	totalRepos := len(statuses)
@@ -246,70 +315,89 @@ func displaySummary(statuses []RepoStatus) {
 		}
 	}
 
-	fmt.Printf("📦 Total Repositories: %d\n", totalRepos)
-	fmt.Printf("✅ Clean: %d\n", cleanRepos)
-	fmt.Printf("📝 With Changes: %d\n", reposWithChanges)
+	table := tablewriter.NewWriter(os.Stdout)
+	table.Append([]string{cyan("Metric"), cyan("Count")})
+	table.Append([]string{"📦 Total Repositories", fmt.Sprintf("%d", totalRepos)})
+	table.Append([]string{green("✅ Clean"), green(fmt.Sprintf("%d", cleanRepos))})
+	if reposWithChanges > 0 {
+		table.Append([]string{yellow("📝 With Changes"), yellow(fmt.Sprintf("%d", reposWithChanges))})
+	} else {
+		table.Append([]string{"📝 With Changes", fmt.Sprintf("%d", reposWithChanges)})
+	}
+	table.Render()
 	fmt.Println()
 
 	if totalModified > 0 || totalStaged > 0 || totalUntracked > 0 {
-		fmt.Println("📈 Aggregate File Counts:")
+		fmt.Println(cyan("📈 Aggregate File Counts:"))
+		fileTable := tablewriter.NewWriter(os.Stdout)
+		fileTable.Append([]string{cyan("Type"), cyan("Count")})
+
 		if totalStaged > 0 {
-			fmt.Printf("   📦 Staged: %d file(s)\n", totalStaged)
+			fileTable.Append([]string{blue("📦 Staged"), blue(fmt.Sprintf("%d", totalStaged))})
 		}
 		if totalModified > 0 {
-			fmt.Printf("   ✏️  Modified: %d file(s)\n", totalModified)
+			fileTable.Append([]string{yellow("✏️  Modified"), yellow(fmt.Sprintf("%d", totalModified))})
 		}
 		if totalUntracked > 0 {
-			fmt.Printf("   ❓ Untracked: %d file(s)\n", totalUntracked)
+			fileTable.Append([]string{magenta("❓ Untracked"), magenta(fmt.Sprintf("%d", totalUntracked))})
 		}
+		fileTable.Render()
 		fmt.Println()
 	}
 
 	if reposAhead > 0 || reposBehind > 0 {
-		fmt.Println("🔄 Sync Status:")
+		fmt.Println(cyan("🔄 Sync Status:"))
+		syncTable := tablewriter.NewWriter(os.Stdout)
+
 		if reposAhead > 0 {
-			fmt.Printf("   ⬆️  %d repository(ies) ahead of remote\n", reposAhead)
+			syncTable.Append([]string{green("⬆️  Ahead of remote"), green(fmt.Sprintf("%d repos", reposAhead))})
 		}
 		if reposBehind > 0 {
-			fmt.Printf("   ⬇️  %d repository(ies) behind remote\n", reposBehind)
+			syncTable.Append([]string{yellow("⬇️  Behind remote"), yellow(fmt.Sprintf("%d repos", reposBehind))})
 		}
+		syncTable.Render()
 		fmt.Println()
 	}
 
 	if reposWithConflicts > 0 {
-		fmt.Printf("⚠️  WARNING: %d repository(ies) have merge conflicts!\n", reposWithConflicts)
+		fmt.Println(redBold("⚠️  WARNING: " + fmt.Sprintf("%d repository(ies) have merge conflicts!", reposWithConflicts)))
 		fmt.Println()
 	}
 
 	if len(reposNeedingAttention) > 0 {
-		fmt.Println("🔔 Repositories Needing Attention:")
+		fmt.Println(yellowBold("🔔 Repositories Needing Attention:"))
+		attentionTable := tablewriter.NewWriter(os.Stdout)
+		attentionTable.Append([]string{yellow("Repository"), yellow("Changes")})
+
 		for _, status := range reposNeedingAttention {
 			repoName := filepath.Base(status.Path)
 			changes := []string{}
 			if status.StagedFiles > 0 {
-				changes = append(changes, fmt.Sprintf("%d staged", status.StagedFiles))
+				changes = append(changes, blue(fmt.Sprintf("%d staged", status.StagedFiles)))
 			}
 			if status.ModifiedFiles > 0 {
-				changes = append(changes, fmt.Sprintf("%d modified", status.ModifiedFiles))
+				changes = append(changes, yellow(fmt.Sprintf("%d modified", status.ModifiedFiles)))
 			}
 			if status.UntrackedFiles > 0 {
-				changes = append(changes, fmt.Sprintf("%d untracked", status.UntrackedFiles))
+				changes = append(changes, magenta(fmt.Sprintf("%d untracked", status.UntrackedFiles)))
 			}
 			if status.HasConflicts {
-				changes = append(changes, "CONFLICTS")
+				changes = append(changes, red("CONFLICTS"))
 			}
 			changesStr := strings.Join(changes, ", ")
-			fmt.Printf("   • %s: %s\n", repoName, changesStr)
+			attentionTable.Append([]string{bold(repoName), changesStr})
 		}
+		attentionTable.Render()
 		fmt.Println()
 	}
 
-	fmt.Println(strings.Repeat("=", 80))
+	fmt.Println(blueBold("═══════════════════════════════════════════════════════════════════════════════"))
 	if reposWithChanges == 0 {
-		fmt.Println("🎉 All repositories are clean! Great job!")
+		fmt.Println(greenBold("🎉 All repositories are clean! Great job!"))
 	} else {
-		fmt.Printf("✅ Scan complete. %d repository(ies) need attention.\n", reposWithChanges)
+		fmt.Println(yellowBold(fmt.Sprintf("✅ Scan complete. %d repository(ies) need attention.", reposWithChanges)))
 	}
+	fmt.Println(blueBold("═══════════════════════════════════════════════════════════════════════════════"))
 }
 
 func getGitHubToken() string {
@@ -463,113 +551,13 @@ func countReviewStates(reviews []GitHubReview) (approved, changesRequested, comm
 	return
 }
 
-func displayPRReviews(approved, changesRequested, commented int) {
-	if approved > 0 {
-		fmt.Printf("      Reviews: ✅ %d approved", approved)
-		if changesRequested > 0 {
-			fmt.Printf(", ❌ %d changes requested", changesRequested)
-		}
-		if commented > 0 {
-			fmt.Printf(", 💬 %d commented", commented)
-		}
-		fmt.Println()
-	} else if changesRequested > 0 {
-		fmt.Printf("      Reviews: ❌ %d changes requested", changesRequested)
-		if commented > 0 {
-			fmt.Printf(", 💬 %d commented", commented)
-		}
-		fmt.Println()
-	} else if commented > 0 {
-		fmt.Printf("      Reviews: 💬 %d commented\n", commented)
-	}
-}
-
-func displayCurrentBranchPR(pr *GitHubPR, owner, repo, currentBranch string) {
-	fmt.Println()
-	fmt.Printf("   🎯 PR for current branch (%s):\n", currentBranch)
-	fmt.Printf("      #%d: %s\n", pr.Number, pr.Title)
-	fmt.Printf("      Author: @%s\n", pr.User.Login)
-
-	reviews, err := fetchPRReviews(owner, repo, pr.Number)
-	if err == nil && len(reviews) > 0 {
-		approved, changesRequested, commented := countReviewStates(reviews)
-		displayPRReviews(approved, changesRequested, commented)
-	} else if err == nil {
-		fmt.Println("      Reviews: ⏳ No reviews yet")
-	}
-
-	if pr.Mergeable != nil {
-		if *pr.Mergeable {
-			fmt.Println("      Mergeable: ✅ Yes")
-		} else {
-			fmt.Println("      Mergeable: ⚠️  No (conflicts or checks failing)")
-		}
-	}
-
-	if pr.Commits > 0 {
-		fmt.Printf("      Changes: %d commit(s), +%d/-%d lines\n", pr.Commits, pr.Additions, pr.Deletions)
-	}
-
-	totalComments := pr.Comments + pr.ReviewComments
-	if totalComments > 0 {
-		fmt.Printf("      Comments: 💬 %d\n", totalComments)
-	}
-
-	if pr.Draft {
-		fmt.Println("      Status: 🚧 Draft")
-	} else {
-		fmt.Println("      Status: ✅ Ready for review")
-	}
-
-	fmt.Printf("      URL: %s\n", pr.HTMLURL)
-	fmt.Println()
-}
-
-func displayAllPRs(prs []GitHubPR) {
-	fmt.Println("   All open PRs:")
-	for _, pr := range prs {
-		draftEmoji := ""
-		if pr.Draft {
-			draftEmoji = " 🚧"
-		}
-		fmt.Printf("      • #%d: %s (by @%s)%s\n", pr.Number, pr.Title, pr.User.Login, draftEmoji)
-	}
-}
-
-func handleGitCommand() {
-	gitCmd := flag.NewFlagSet("git", flag.ExitOnError)
-	gitCmd.BoolVar(&debugMode, "debug", false, "Enable debug output")
-	gitCmd.BoolVar(&debugMode, "d", false, "Enable debug output (shorthand)")
-
-	if len(os.Args) < 3 {
-		fmt.Println("Error: git command requires an action (e.g., status)")
-		fmt.Println("Usage: cr-cli git status [--debug]")
-		os.Exit(1)
-	}
-
-	action := os.Args[2]
-	gitCmd.Parse(os.Args[3:])
-
-	debugLog("Debug mode enabled")
-	debugLog("Action: %s", action)
-
-	switch action {
-	case "status":
-		runGitStatusCommand()
-	default:
-		fmt.Printf("Unknown git action: %s\n", action)
-		fmt.Println("Available actions: status")
-		os.Exit(1)
-	}
-}
-
 func runGitStatusCommand() {
-	fmt.Println("🔍 Scanning for Git repositories...")
+	fmt.Println(cyan("🔍 Scanning for Git repositories..."))
 	fmt.Println()
 
 	currentDir, err := os.Getwd()
 	if err != nil {
-		fmt.Printf("Error getting current directory: %v\n", err)
+		fmt.Println(red("Error getting current directory:"), err)
 		os.Exit(1)
 	}
 
@@ -578,30 +566,30 @@ func runGitStatusCommand() {
 
 	repos, err := findGitRepositories(currentDir)
 	if err != nil {
-		fmt.Printf("Error scanning directories: %v\n", err)
+		fmt.Println(red("Error scanning directories:"), err)
 		os.Exit(1)
 	}
 
 	if len(repos) == 0 {
-		fmt.Println("No Git repositories found in current directory.")
+		fmt.Println(yellow("No Git repositories found in current directory."))
 		return
 	}
 
-	fmt.Printf("Found %d Git repository(ies)\n", len(repos))
-	fmt.Println(strings.Repeat("=", 80))
+	fmt.Println(bold(fmt.Sprintf("Found %d Git repository(ies)", len(repos))))
+	fmt.Println(blue(strings.Repeat("═", 80)))
 	fmt.Println()
 
 	var allStatuses []RepoStatus
 
 	for i, repo := range repos {
-		fmt.Printf("📁 Repository %d/%d: %s\n", i+1, len(repos), repo)
-		fmt.Println(strings.Repeat("-", 80))
+		fmt.Println(blueBold(fmt.Sprintf("📁 Repository %d/%d: %s", i+1, len(repos), filepath.Base(repo))))
+		fmt.Println(cyan(strings.Repeat("─", 80)))
 
 		output, err := runGitStatus(repo)
 		if err != nil {
-			fmt.Printf("❌ Error: %v\n", err)
+			fmt.Println(red("❌ Error:"), err)
 			if output != "" {
-				fmt.Printf("Output: %s\n", output)
+				fmt.Println(yellow("Output:"), output)
 			}
 			fmt.Println()
 			continue
@@ -610,35 +598,35 @@ func runGitStatusCommand() {
 		status := parseGitStatus(repo, output)
 		allStatuses = append(allStatuses, status)
 
-		fmt.Printf("🔀 Branch: %s\n", status.Branch)
+		fmt.Println(cyan("🔀 Branch:"), bold(status.Branch))
 
 		if status.AheadBy > 0 {
-			fmt.Printf("   ⬆️  Ahead by %d commit(s)\n", status.AheadBy)
+			fmt.Println(green(fmt.Sprintf("   ⬆️  Ahead by %d commit(s)", status.AheadBy)))
 		}
 		if status.BehindBy > 0 {
-			fmt.Printf("   ⬇️  Behind by %d commit(s)\n", status.BehindBy)
+			fmt.Println(yellow(fmt.Sprintf("   ⬇️  Behind by %d commit(s)", status.BehindBy)))
 		}
 
 		if status.IsClean {
-			fmt.Println("✅ Status: Clean (no changes)")
+			fmt.Println(greenBold("✅ Status: Clean (no changes)"))
 		} else {
-			fmt.Println("📝 Status: Has changes")
+			fmt.Println(yellowBold("📝 Status: Has changes"))
 			if status.StagedFiles > 0 {
-				fmt.Printf("   📦 Staged files: %d\n", status.StagedFiles)
+				fmt.Println(blue(fmt.Sprintf("   📦 Staged files: %d", status.StagedFiles)))
 			}
 			if status.ModifiedFiles > 0 {
-				fmt.Printf("   ✏️  Modified files: %d\n", status.ModifiedFiles)
+				fmt.Println(yellow(fmt.Sprintf("   ✏️  Modified files: %d", status.ModifiedFiles)))
 			}
 			if status.UntrackedFiles > 0 {
-				fmt.Printf("   ❓ Untracked files: %d\n", status.UntrackedFiles)
+				fmt.Println(magenta(fmt.Sprintf("   ❓ Untracked files: %d", status.UntrackedFiles)))
 			}
 			if status.HasConflicts {
-				fmt.Println("   ⚠️  Has merge conflicts!")
+				fmt.Println(redBold("   ⚠️  Has merge conflicts!"))
 			}
 		}
 
 		if status.DetachedHead {
-			fmt.Println("   ⚠️  Detached HEAD state")
+			fmt.Println(yellow("   ⚠️  Detached HEAD state"))
 		}
 
 		fmt.Println()
@@ -647,146 +635,174 @@ func runGitStatusCommand() {
 	displaySummary(allStatuses)
 }
 
-func handlePRCommand() {
-	prCmd := flag.NewFlagSet("pr", flag.ExitOnError)
+type RepoSummary struct {
+	Name          string
+	CurrentBranch string
+	DefaultBranch string
+	Status        string
+	Error         string
+}
 
-	if len(os.Args) < 3 {
-		fmt.Println("Error: pr command requires an action (e.g., status)")
-		fmt.Println("Usage: cr-cli pr status")
-		os.Exit(1)
+func fetchRepoSummary(repo string, resultChan chan<- RepoSummary) {
+	summary := RepoSummary{
+		Name: filepath.Base(repo),
 	}
 
-	action := os.Args[2]
-	prCmd.Parse(os.Args[3:])
-
-	switch action {
-	case "status":
-		runPRStatusCommand()
-	default:
-		fmt.Printf("Unknown pr action: %s\n", action)
-		fmt.Println("Available actions: status")
-		os.Exit(1)
+	repoName, err := getGitHubRepoName(repo)
+	if err != nil {
+		summary.Error = "Not a GitHub repo"
+		resultChan <- summary
+		return
 	}
+
+	parts := strings.Split(repoName, "/")
+	if len(parts) != 2 {
+		summary.Error = "Invalid repo format"
+		resultChan <- summary
+		return
+	}
+	owner, repoShortName := parts[0], parts[1]
+
+	repoInfo, err := fetchGitHubRepo(owner, repoShortName)
+	if err != nil {
+		summary.Error = "Failed to fetch repo info"
+		resultChan <- summary
+		return
+	}
+
+	currentBranch := getCurrentBranch(repo)
+	summary.CurrentBranch = currentBranch
+	summary.DefaultBranch = repoInfo.DefaultBranch
+
+	prs, err := fetchGitHubPRs(owner, repoShortName, "open")
+	if err != nil {
+		summary.Error = "Failed to fetch PRs"
+		resultChan <- summary
+		return
+	}
+
+	isOnDefaultBranch := currentBranch == repoInfo.DefaultBranch
+
+	if isOnDefaultBranch {
+		if len(prs) == 0 {
+			summary.Status = green("No open PRs")
+		} else {
+			summary.Status = yellow(fmt.Sprintf("%d open PR(s)", len(prs)))
+		}
+	} else {
+		currentBranchPR := (*GitHubPR)(nil)
+		for j := range prs {
+			if prs[j].Head.Ref == currentBranch {
+				currentBranchPR = &prs[j]
+				break
+			}
+		}
+
+		if currentBranchPR == nil {
+			summary.Status = yellow("No PR for this branch")
+		} else {
+			reviews, _ := fetchPRReviews(owner, repoShortName, currentBranchPR.Number)
+			approved, changesRequested, _ := countReviewStates(reviews)
+
+			statusParts := []string{fmt.Sprintf("PR #%d", currentBranchPR.Number)}
+
+			if currentBranchPR.Draft {
+				statusParts = append(statusParts, yellow("Draft"))
+			}
+
+			if approved > 0 {
+				statusParts = append(statusParts, green(fmt.Sprintf("✅ %d", approved)))
+			}
+			if changesRequested > 0 {
+				statusParts = append(statusParts, red(fmt.Sprintf("❌ %d", changesRequested)))
+			}
+
+			if currentBranchPR.Mergeable != nil {
+				if *currentBranchPR.Mergeable {
+					statusParts = append(statusParts, green("Mergeable"))
+				} else {
+					statusParts = append(statusParts, red("Conflicts"))
+				}
+			}
+
+			summary.Status = strings.Join(statusParts, " | ")
+		}
+	}
+
+	resultChan <- summary
 }
 
 func runPRStatusCommand() {
-	fmt.Println("📊 Fetching PR status from GitHub...")
+	fmt.Println(cyan("📊 Fetching PR status from GitHub..."))
 	fmt.Println()
 
 	currentDir, err := os.Getwd()
 	if err != nil {
-		fmt.Printf("Error getting current directory: %v\n", err)
+		fmt.Println(red("Error getting current directory:"), err)
 		os.Exit(1)
 	}
 
 	repos, err := findGitRepositories(currentDir)
 	if err != nil {
-		fmt.Printf("Error scanning directories: %v\n", err)
+		fmt.Println(red("Error scanning directories:"), err)
 		os.Exit(1)
 	}
 
 	if len(repos) == 0 {
-		fmt.Println("No Git repositories found in current directory.")
+		fmt.Println(yellow("No Git repositories found in current directory."))
 		return
 	}
 
-	fmt.Printf("Found %d Git repository(ies)\n", len(repos))
-	fmt.Println(strings.Repeat("=", 80))
+	fmt.Println(bold(fmt.Sprintf("Found %d Git repository(ies), fetching PR information...", len(repos))))
+	fmt.Println()
+	fmt.Println(blueBold("═══════════════════════════════════════════════════════════════════════════════"))
+	fmt.Println(blueBold("                              📊 REPOSITORY SUMMARY                             "))
+	fmt.Println(blueBold("═══════════════════════════════════════════════════════════════════════════════"))
 	fmt.Println()
 
-	totalPRs := 0
-	reposWithPRs := 0
+	table := tablewriter.NewWriter(os.Stdout)
+	table.Append([]string{cyan("Repository"), cyan("Current Branch"), cyan("Status")})
 
-	for i, repo := range repos {
-		fmt.Printf("📁 Repository %d/%d: %s\n", i+1, len(repos), repo)
-		fmt.Println(strings.Repeat("-", 80))
+	resultChan := make(chan RepoSummary, len(repos))
+	var wg sync.WaitGroup
 
-		repoName, err := getGitHubRepoName(repo)
-		if err != nil {
-			fmt.Printf("⚠️  Not a GitHub repository or no remote: %v\n", err)
-			fmt.Println()
-			continue
-		}
-
-		parts := strings.Split(repoName, "/")
-		if len(parts) != 2 {
-			fmt.Printf("⚠️  Invalid repository name format: %s\n", repoName)
-			fmt.Println()
-			continue
-		}
-		owner, repoShortName := parts[0], parts[1]
-
-		repoInfo, err := fetchGitHubRepo(owner, repoShortName)
-		if err != nil {
-			fmt.Printf("❌ Error fetching repo info: %v\n", err)
-			fmt.Println()
-			continue
-		}
-
-		currentBranch := getCurrentBranch(repo)
-
-		fmt.Printf("🔗 GitHub: %s\n", repoName)
-		fmt.Printf("🌿 Current Branch: %s\n", currentBranch)
-		fmt.Printf("🎯 Default Branch: %s\n", repoInfo.DefaultBranch)
-		fmt.Println()
-
-		prs, err := fetchGitHubPRs(owner, repoShortName, "open")
-		if err != nil {
-			fmt.Printf("❌ Error fetching PRs: %v\n", err)
-			fmt.Println()
-			continue
-		}
-
-		if len(prs) == 0 {
-			fmt.Println("✅ No open pull requests")
-		} else {
-			totalPRs += len(prs)
-			reposWithPRs++
-
-			fmt.Printf("📝 %d open pull request(s):\n", len(prs))
-
-			currentBranchPR := (*GitHubPR)(nil)
-			for j := range prs {
-				if prs[j].Head.Ref == currentBranch {
-					currentBranchPR = &prs[j]
-					break
-				}
-			}
-
-			if currentBranchPR != nil {
-				displayCurrentBranchPR(currentBranchPR, owner, repoShortName, currentBranch)
-			}
-
-			displayAllPRs(prs)
-		}
-
-		fmt.Println()
+	for _, repo := range repos {
+		wg.Add(1)
+		go func(r string) {
+			defer wg.Done()
+			fetchRepoSummary(r, resultChan)
+		}(repo)
 	}
 
-	fmt.Println(strings.Repeat("=", 80))
-	fmt.Println("📊 SUMMARY")
-	fmt.Println(strings.Repeat("=", 80))
-	fmt.Printf("📦 Total Repositories: %d\n", len(repos))
-	fmt.Printf("📝 Repositories with PRs: %d\n", reposWithPRs)
-	fmt.Printf("📊 Total Open PRs: %d\n", totalPRs)
-	fmt.Println(strings.Repeat("=", 80))
-}
+	go func() {
+		wg.Wait()
+		close(resultChan)
+	}()
 
-func printUsage() {
-	fmt.Println("cr-cli - A CLI tool for managing multiple Git repositories")
+	count := 0
+	for summary := range resultChan {
+		count++
+
+		var row []string
+		if summary.Error != "" {
+			row = []string{summary.Name, "-", red(summary.Error)}
+		} else {
+			var branchInfo string
+			if summary.CurrentBranch == summary.DefaultBranch {
+				branchInfo = blue(fmt.Sprintf("%s (default)", summary.CurrentBranch))
+			} else {
+				branchInfo = magenta(summary.CurrentBranch)
+			}
+			row = []string{bold(summary.Name), branchInfo, summary.Status}
+		}
+
+		table.Append(row)
+
+		// fmt.Printf(cyan("✓ Fetched %d/%d: %s\n"), count, len(repos), summary.Name)
+	}
+
 	fmt.Println()
-	fmt.Println("Usage:")
-	fmt.Println("  cr-cli <command> <action> [flags]")
+	table.Render()
 	fmt.Println()
-	fmt.Println("Available Commands:")
-	fmt.Println("  git     Git-related operations")
-	fmt.Println("  pr      Pull request operations")
-	fmt.Println()
-	fmt.Println("Examples:")
-	fmt.Println("  cr-cli git status           # Check git status of all repositories")
-	fmt.Println("  cr-cli git status --debug   # With debug output")
-	fmt.Println("  cr-cli git status -d        # With debug output (short)")
-	fmt.Println("  cr-cli pr status            # Check PR status of all repositories")
-	fmt.Println()
-	fmt.Println("Run 'cr-cli <command> --help' for more information about a command.")
+	fmt.Println(blueBold("═══════════════════════════════════════════════════════════════════════════════"))
 }
