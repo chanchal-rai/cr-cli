@@ -175,6 +175,18 @@ build: ## Build all binaries to ${GOBIN}
 build-tools: ## Build tool binaries to ${GOBIN}
 	$(GO) install -ldflags='-s -w' ${GO_BUILD_TAGS_ARG} ./cmd/tools/... && ls ./bin
 
+.PHONY: image
+image: CIRCLE_PROJECT_REPONAME ?= $(shell basename $(shell git rev-parse --show-toplevel))
+image: HEAD_COMMIT             ?= $(shell git rev-parse HEAD)
+image: CIRCLE_SHA1             ?= ${HEAD_COMMIT}
+image: ## Build the docker image
+	$(DOCKER) build . \
+		--progress=plain \
+		--file ./build/Dockerfile \
+		--tag "${CIRCLE_PROJECT_REPONAME}:${CIRCLE_SHA1}" \
+		--label org.opencontainers.image.revision=${HEAD_COMMIT} \
+		--label org.opencontainers.image.source="github.com/deliveroo/${CIRCLE_PROJECT_REPONAME}"
+
 # -----------------------------------------------------------------------------
 # Linting
 # -----------------------------------------------------------------------------

@@ -5,7 +5,20 @@ app:
   environments:
     production:
       trackedBranch: main
-services: []
+services:
+  - type: Hopper::Services::Lambda::Service
+    name: scheduler
+  - type: Hopper::Services::ECS::Service
+    name: order-consumer
+    taskDefinition:
+      containerDefinitions:
+        - command: order-consumer
+          cpu: 64
+          essential: true
+          memory: 64
+          name: order-consumer
+plugins:
+  - type: Hopper::Plugins::Terraform
 workflow:
   type: Hopper::Workflow::Flows::Basic
   name: roo-generate-workflow
@@ -18,6 +31,8 @@ workflow:
     - type: Hopper::Workflow::Deployment::Services
       name: roo-generate deploy-step-2
       runOrder: 2
+      servicesToExclude:
+        - order-consumer
     - type: Hopper::Utils::SlackNotification
       name: roo-generate-deploying-slack-notification
       runOrder: 2
@@ -31,6 +46,10 @@ workflow:
       runOrder: 3
       channel: no-notifications
       text: ✅ *{{ .app_name }}* successfully <{{ .hopper_release_link }}|deployed> to *{{ .hopper_environment }}* {{ .shard }} shard
+    - type: Hopper::Workflow::Deployment::Services
+      runOrder: 4
+      servicesToInclude:
+        - order-consumer
   onFailure:
     - type: Hopper::Utils::SlackNotification
       name: roo-generate-failure-slack-notification

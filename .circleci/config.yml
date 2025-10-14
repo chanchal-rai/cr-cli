@@ -9,6 +9,12 @@ commands:
       - run:
           name: Configure github access
           command: git config --global url."https://${GITHUB_USERNAME}:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
+  docker_load_image:
+    steps:
+      - run:
+          name: Load cached CI image
+          command: |
+            docker load --input "/tmp/workspace/${CIRCLE_PROJECT_REPONAME}-${CIRCLE_SHA1}.tar"
   restore_build_cache:
     steps:
       - restore_cache:
@@ -33,6 +39,17 @@ commands:
             echo publishing coverage $(cat /tmp/workspace/test_coverage_stats)
             dog metric post deliveroo.test_coverage.percent $(cat /tmp/workspace/test_coverage_stats) \
                   --tags "branch:${TARGET},repo:${CIRCLE_PROJECT_REPONAME},language:go,type:unit" || true
+  setup_docker:
+    steps:
+      - setup_remote_docker:
+          docker_layer_caching: true
+          version: docker25
+      # Docker Hub rate limits unauthenticated requests.
+      # https://deliveroo.atlassian.net/browse/PROD-1431
+      # https://deliveroo.atlassian.net/browse/PROD-1435
+      - run:
+          name: Authenticate with hub.docker.com
+          command: docker login -u $GLOBAL_DOCKERHUB_USERNAME -p $GLOBAL_DOCKERHUB_PASSWORD
 global_context: &global_context
   context:
     - org-global
@@ -43,6 +60,14 @@ global_dockerhub_auth: &global_dockerhub_auth
     username: $GLOBAL_DOCKERHUB_USERNAME
     password: $GLOBAL_DOCKERHUB_PASSWORD
 executors:
+  build-container:
+    docker:
+      - image: golang:1.25.2-alpine
+        <<: *global_dockerhub_auth
+    environment:
+      DOCKER_BUILDKIT: "1"
+      GOCACHE: "/mnt/ramdisk/.cache/go-build"
+      GOBIN: "/root/project/bin"
   golang-container:
     docker:
       - image: cimg/go:1.25.2
@@ -60,6 +85,48 @@ executors:
         <<: *global_dockerhub_auth
     environment:
       GOCACHE: /mnt/ramdisk/.cache/go-build
+build_image_steps: &build_image_steps
+  steps:
+    - run:
+        name: Install Build Dependencies
+        command: apk add --update --no-cache alpine-sdk bash docker-cli docker-cli-buildx git openssh-client
+    - setup_docker
+    - checkout
+    - restore_build_cache
+    - configure_github_access
+    - run:
+        name: Build Binaries
+        command: |
+          go install -tags=musl ./cmd/tools/... && ls ./bin
+          go install -tags=musl ./cmd/services/... && ls ./bin
+    - run:
+        name: Build CI Image
+        command: make image
+    # Persist the image between steps by saving it to the workspace.
+    - run:
+        name: Save CI Image
+        command: |
+          mkdir -p workspace
+          docker save "${CIRCLE_PROJECT_REPONAME}:${CIRCLE_SHA1}" \
+              --output "workspace/${CIRCLE_PROJECT_REPONAME}-${CIRCLE_SHA1}.tar"
+    - persist_to_workspace:
+        root: workspace
+        paths:
+          - "*.tar"
+    - save_build_cache
+build_lambdas_steps: &build_lambdas_steps
+  steps:
+    - checkout
+    - restore_build_cache
+    - configure_github_access
+    - run:
+        name: Build lambdas
+        command: "./scripts/build_lambdas.sh"
+    - persist_to_workspace:
+        root: .
+        paths:
+          - "bin/*"
+    - save_build_cache
 lint_steps: &lint_steps
   steps:
     - checkout
@@ -97,6 +164,53 @@ lint_generate: &lint_generate_steps
             exit 1
           fi
     - save_build_cache
+push_image_dependencies: &push_image_dependencies
+  requires:
+    - lint
+    - lint_generate
+    - test
+    - build_image
+    - scan_image
+push_image_steps: &push_image_steps
+  steps:
+    - attach_workspace:
+        at: /tmp/workspace
+    - send_coverage_to_datadog
+    - setup_docker
+    - docker_load_image
+    # The ECR repository to push docker images is controlled by hopper. Set
+    # $TARGET environment variable to the desired environment. `print_env` uses
+    # the `${TARGET}` environment variable as a prefix `${TARGET}_`:
+    # https://github.com/deliveroo/circleci/blob/ad249adc/scripts/print_env.py#L23
+    - run:
+        name: Push image to ECR
+        command: |
+          `print_env ${TARGET}`
+          push_image_to_ecr
+push_lambdas_dependencies: &push_lambdas_dependencies
+  requires:
+    - lint
+    - lint_generate
+    - test
+    - build_lambdas
+push_lambdas_steps: &push_lambdas_steps
+  steps:
+    - checkout
+    - attach_workspace:
+        at: .
+    - setup_docker
+    - run:
+        name: Push all lambda images
+        command: "./scripts/push_lambdas_image.sh"
+scan_image_steps: &scan_image_steps
+  steps:
+    - attach_workspace:
+        at: /tmp/workspace
+    - setup_docker
+    - docker_load_image
+    - run:
+        name: Twistcli Scan
+        command: scan_container_vulnerabilities --run --fail
 test_steps: &test_steps
   steps:
     - checkout
@@ -115,6 +229,11 @@ test_steps: &test_steps
         paths:
           - test_coverage_stats
     - save_build_cache
+filter_main: &filter_main
+  filters:
+    branches:
+      only:
+        - main
 jobs:
   lint:
     executor: golang-container
@@ -128,6 +247,30 @@ jobs:
     executor: test-container
     resource_class: medium
     <<: *test_steps
+  build_image:
+    executor: build-container
+    resource_class: small
+    <<: *build_image_steps
+  push_image_production:
+    executor: roo-container
+    resource_class: small
+    environment:
+      TARGET: production
+    <<: *push_image_steps
+  scan_image:
+    executor: roo-container
+    resource_class: small
+    <<: *scan_image_steps
+  build_lambdas:
+    executor: golang-container
+    resource_class: medium
+    <<: *build_lambdas_steps
+  push_lambdas_production:
+    executor: roo-container
+    resource_class: small
+    environment:
+      TARGET: production
+    <<: *push_lambdas_steps
 workflows:
   version: 2
   build_and_push:
@@ -138,3 +281,19 @@ workflows:
           <<: *global_context
       - test:
           <<: *global_context
+      - build_image:
+          <<: *global_context
+      - scan_image:
+          <<: *global_context
+          requires:
+            - build_image
+      - build_lambdas:
+          <<: *global_context
+      - push_image_production:
+          <<: *global_context
+          <<: *push_image_dependencies
+          <<: *filter_main
+      - push_lambdas_production:
+          <<: *global_context
+          <<: *push_lambdas_dependencies
+          <<: *filter_main

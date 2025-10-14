@@ -1,0 +1,14 @@
+# Delve initialization script
+# This file sets up breakpoints automatically
+
+# Set breakpoints at key locations
+break main.go:21
+break main.go:48
+break main.go:58
+break main.go:103
+
+# Print breakpoints
+breakpoints
+
+# Now you can just type 'continue' to start
+
